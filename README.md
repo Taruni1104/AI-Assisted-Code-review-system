@@ -32,3 +32,17 @@ Only submit code that you are authorized to share with the configured model prov
 
 ## Stack
 Python, Streamlit, LangGraph, LangChain, Google Gemini.
+
+### Offline demo
+
+The app starts without credentials. Select **Offline Python checks** to parse Python
+syntax and flag a small set of patterns (bare exception handlers, mutable defaults,
+dynamic evaluation, and wildcard imports). These checks do not execute code,
+make network requests, produce an AI score, or promise a complete review.
+Select **Gemini AI review** only when authorized credentials and a model ID are configured.
+
+Run the offline unit tests with:
+
+```bash
+python -m unittest discover -s tests
+```

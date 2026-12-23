@@ -1,6 +1,7 @@
 import os
 import streamlit as st
 from typing import TypedDict, Optional
+from offline_review import review_python
 from langgraph.graph import StateGraph, END
 from langchain_google_genai import ChatGoogleGenerativeAI
 
@@ -8,11 +9,8 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 st.set_page_config(page_title="AI-Assisted Code Review", page_icon="🔍")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL")
-if not GOOGLE_API_KEY or not GEMINI_MODEL:
-    st.info("Set GOOGLE_API_KEY and GEMINI_MODEL in your environment before running the reviewer.")
-    st.stop()
-
-ai_model = ChatGoogleGenerativeAI(model=GEMINI_MODEL, google_api_key=GOOGLE_API_KEY)
+AI_CONFIGURED = bool(GOOGLE_API_KEY and GEMINI_MODEL)
+ai_model = None
 
 def generate_response(prompt):
     response = ai_model.invoke(prompt).content
@@ -59,8 +57,7 @@ def optimize_code(state):
 def finalize_review(state):
     skill_rating = generate_response(rating_prompt.format(state['review_history']))
     comparison_result = generate_response(comparison_prompt.format(state['source_code'], state['original_code']))
-    improved_code = generate_response(optimization_prompt.format(state['source_code']))
-    return {'skill_rating': skill_rating, 'comparison_result': comparison_result, 'improved_code': improved_code}
+    return {'skill_rating': skill_rating, 'comparison_result': comparison_result}
 
 # Add Nodes to Workflow
 graph.add_node("review_code", review_code)
@@ -69,9 +66,10 @@ graph.add_node("optimize_code", optimize_code)
 graph.add_node("finalize_review", finalize_review)
 
 def check_review_completion(state):
-    review_done = 1 if 'yes' in generate_response(feedback_verification_prompt.format(state['source_code'], state['feedback_notes'])).lower() else 0
-    max_iterations_reached = 1 if state['iteration_count'] >= 5 else 0
-    return "finalize_review" if review_done or max_iterations_reached else "refine_code"
+    if state['iteration_count'] >= 5:
+        return 'finalize_review'
+    response = generate_response(feedback_verification_prompt.format(state['source_code'], state['feedback_notes']))
+    return 'finalize_review' if response.strip().rstrip('.').casefold() == 'yes' else 'refine_code'
 
 graph.add_conditional_edges("review_code", check_review_completion, {"finalize_review": "finalize_review", "refine_code": "refine_code"})
 graph.set_entry_point("review_code")
@@ -82,36 +80,60 @@ graph.add_edge('optimize_code', END)
 # Streamlit UI
 st.title("🔍 AI-Assisted Code Review")
 st.caption("Review, refine and compare code with a Gemini-powered LangGraph workflow.")
-st.info("Use only code you have permission to share with the configured AI provider. Do not paste confidential code, credentials or personal data. AI suggestions require human review.")
 st.sidebar.header("Project Settings")
-programming_language = st.sidebar.selectbox("Select Programming Language", ["C", "Python", "Java", "C++", "JavaScript", "C#", "Go", "Other"])
-source_code = st.text_area("Paste Your Code Here", height=250)
+options = ["Offline Python checks"] + (["Gemini AI review"] if AI_CONFIGURED else [])
+mode = st.sidebar.radio("Review mode", options)
+if mode == "Offline Python checks":
+    st.info("Offline demo: deterministic Python syntax and pattern checks. No AI model, network call, code execution or quality score.")
+    programming_language = "Python"
+    sample = """def collect(value, items=[]):
+    try:
+        items.append(value)
+    except:
+        pass
+    return items
+"""
+    source_code = st.text_area("Python snippet", value=sample, height=210)
+else:
+    st.warning("Only submit code authorized for the configured AI provider. Do not paste confidential code, credentials or personal data. Model scores and suggestions are illustrative and require testing.")
+    programming_language = st.sidebar.selectbox("Language", ["Python", "C", "Java", "C++", "JavaScript", "C#", "Go", "Other"])
+    source_code = st.text_area("Paste your code", height=250)
 
-if st.button("Start Review Process"):
+if not AI_CONFIGURED:
+    st.sidebar.caption("AI mode is unavailable until GOOGLE_API_KEY and GEMINI_MODEL are configured securely.")
+
+if st.button("Start Review Process", type="primary"):
     if not source_code.strip():
         st.warning("Paste a code snippet before starting the review.")
         st.stop()
-    with st.spinner("Reviewing code..."):
-        app = graph.compile()
-        process = app.invoke({"review_history": source_code, "source_code": source_code, 'original_code': source_code, "programming_language": programming_language, 'iteration_count': 0}, {"recursion_limit": 100})
-        
-        st.subheader("📜 Review History")
-        st.text_area("Review Process", process['review_history'], height=250)
-
-        st.subheader("📂 Original Code")
-        st.code(process['original_code'], language=programming_language.lower())
-        
-        st.subheader("🚀 Optimized Code")
-        st.code(process['improved_code'], language=programming_language.lower())
-        
-        st.subheader("📌 Specialization")
-        st.write(process['programming_language'])
-        
-        st.subheader("⭐ Rating")
-        st.write(process['skill_rating'])
-        
-        st.subheader("🔄 Iterations")
-        st.write(process['iteration_count'])
-        
-        st.subheader("⚖️ Code Comparison")
-        st.text_area("Comparison Result", process['comparison_result'], height=150)
+    if mode == "Offline Python checks":
+        findings = review_python(source_code)
+        st.metric("Patterns identified", len(findings))
+        if findings:
+            for finding in findings:
+                st.markdown(f"**Line {finding.line} · {finding.category}**")
+                st.write(finding.message)
+        else:
+            st.success("No findings from these limited syntax and pattern checks. Other issues may still exist.")
+        st.caption("These checks are a small educational demonstration, not a complete review.")
+        st.code(source_code, language="python")
+    else:
+        try:
+            ai_model = ChatGoogleGenerativeAI(model=GEMINI_MODEL, google_api_key=GOOGLE_API_KEY)
+            with st.spinner("Reviewing code..."):
+                workflow = graph.compile()
+                process = workflow.invoke({"review_history": source_code, "source_code": source_code, "original_code": source_code, "programming_language": programming_language, "iteration_count": 0}, {"recursion_limit": 100})
+        except Exception:
+            st.error("The AI review could not complete. Check the model configuration, credentials or provider availability, then retry.")
+            st.stop()
+        st.subheader("Review History")
+        st.text_area("Review Process", process["review_history"], height=250)
+        st.subheader("Original Code")
+        st.code(process["original_code"], language=programming_language.lower())
+        st.subheader("Suggested Revision — not tested")
+        st.code(process["improved_code"], language=programming_language.lower())
+        st.subheader("Illustrative Model Rating")
+        st.write(process["skill_rating"])
+        st.metric("Iterations", process["iteration_count"])
+        st.subheader("Code Comparison")
+        st.text_area("Comparison", process["comparison_result"], height=150)
