@@ -1,17 +1,24 @@
+import os
 import streamlit as st
-from typing import Dict, TypedDict, Optional
+from typing import TypedDict, Optional
 from langgraph.graph import StateGraph, END
-import google.generativeai as genai
 from langchain_google_genai import ChatGoogleGenerativeAI
-# Configure API Key
-GOOGLE_API_KEY= "AIzaSyBYbmm6XrMgnS3Y3L_Ts1M4HNwHl0wGzpA"
-genai.configure(api_key=GOOGLE_API_KEY)
 
-# Initialize AI Model
-ai_model = ChatGoogleGenerativeAI(model="gemini-1.5-flash", google_api_key=GOOGLE_API_KEY)
+# Load credentials and model configuration from the environment.
+st.set_page_config(page_title="AI-Assisted Code Review", page_icon="🔍")
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL")
+if not GOOGLE_API_KEY or not GEMINI_MODEL:
+    st.info("Set GOOGLE_API_KEY and GEMINI_MODEL in your environment before running the reviewer.")
+    st.stop()
+
+ai_model = ChatGoogleGenerativeAI(model=GEMINI_MODEL, google_api_key=GOOGLE_API_KEY)
 
 def generate_response(prompt):
-    return ai_model.invoke(prompt).content
+    response = ai_model.invoke(prompt).content
+    if isinstance(response, str):
+        return response
+    return "\n".join(block.get("text", "") if isinstance(block, dict) else str(block) for block in response)
 
 # Define State Structure
 class ReviewState(TypedDict):
@@ -63,7 +70,7 @@ graph.add_node("finalize_review", finalize_review)
 
 def check_review_completion(state):
     review_done = 1 if 'yes' in generate_response(feedback_verification_prompt.format(state['source_code'], state['feedback_notes'])).lower() else 0
-    max_iterations_reached = 1 if state['iteration_count'] > 5 else 0
+    max_iterations_reached = 1 if state['iteration_count'] >= 5 else 0
     return "finalize_review" if review_done or max_iterations_reached else "refine_code"
 
 graph.add_conditional_edges("review_code", check_review_completion, {"finalize_review": "finalize_review", "refine_code": "refine_code"})
@@ -73,12 +80,17 @@ graph.add_edge('finalize_review', "optimize_code")
 graph.add_edge('optimize_code', END)
 
 # Streamlit UI
-st.title("🔍 Code Review System using Generative AI")
+st.title("🔍 AI-Assisted Code Review")
+st.caption("Review, refine and compare code with a Gemini-powered LangGraph workflow.")
+st.info("Use only code you have permission to share with the configured AI provider. Do not paste confidential code, credentials or personal data. AI suggestions require human review.")
 st.sidebar.header("Project Settings")
 programming_language = st.sidebar.selectbox("Select Programming Language", ["C", "Python", "Java", "C++", "JavaScript", "C#", "Go", "Other"])
 source_code = st.text_area("Paste Your Code Here", height=250)
 
 if st.button("Start Review Process"):
+    if not source_code.strip():
+        st.warning("Paste a code snippet before starting the review.")
+        st.stop()
     with st.spinner("Reviewing code..."):
         app = graph.compile()
         process = app.invoke({"review_history": source_code, "source_code": source_code, 'original_code': source_code, "programming_language": programming_language, 'iteration_count': 0}, {"recursion_limit": 100})
